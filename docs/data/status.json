@@ -1,6 +1,6 @@
 {
-  "generated_at": "2026-12-11T15:05:00+00:00",
-  "source_pdf": "https://www.inforoute18.fr/mod_turbolead/getvue.php?id_vue=2758&token=b2ce7cf1fe17b34d23c92b6ee864464b",
+  "generated_at": "2026-12-12T14:04:45+00:00",
+  "source_pdf": "https://www.inforoute18.fr/mod_turbolead/getvue.php?id_vue=2758&token=ddfe040acc546923abe841bc72941ebf",
   "local_pdf": "data/planning.pdf",
   "time_slots": {
     "matin": "8h40 - 12h00",
@@ -8,42 +8,6 @@
     "nuit": "20h00 - 01h00"
   },
   "days": [
-    {
-      "date": "2026-12-11",
-      "label": "vendredi 11 décembre 2026",
-      "tranches": {
-        "matin": {
-          "CV01": "OUVERTE",
-          "ROUTE DGATT": "OUVERTE",
-          "D46": "OUVERTE",
-          "D66": "OUVERTE",
-          "D71": "OUVERTE",
-          "D36": "OUVERTE",
-          "D10": "OUVERTE",
-          "D102": "OUVERTE"
-        },
-        "apres_midi": {
-          "CV01": "OUVERTE",
-          "ROUTE DGATT": "OUVERTE",
-          "D46": "OUVERTE",
-          "D66": "OUVERTE",
-          "D71": "OUVERTE",
-          "D36": "OUVERTE",
-          "D10": "OUVERTE",
-          "D102": "OUVERTE"
-        },
-        "nuit": {
-          "CV01": "OUVERTE",
-          "ROUTE DGATT": "OUVERTE",
-          "D46": "OUVERTE",
-          "D66": "OUVERTE",
-          "D71": "OUVERTE",
-          "D36": "OUVERTE",
-          "D10": "OUVERTE",
-          "D102": "OUVERTE"
-        }
-      }
-    },
     {
       "date": "2026-12-14",
       "label": "lundi 14 décembre 2026",
@@ -83,6 +47,42 @@
     {
       "date": "2026-12-15",
       "label": "mardi 15 décembre 2026",
+      "tranches": {
+        "matin": {
+          "CV01": "OUVERTE",
+          "ROUTE DGATT": "OUVERTE",
+          "D46": "OUVERTE",
+          "D66": "OUVERTE",
+          "D71": "OUVERTE",
+          "D36": "FERMEE",
+          "D10": "FERMEE",
+          "D102": "FERMEE"
+        },
+        "apres_midi": {
+          "CV01": "OUVERTE",
+          "ROUTE DGATT": "OUVERTE",
+          "D46": "OUVERTE",
+          "D66": "OUVERTE",
+          "D71": "OUVERTE",
+          "D36": "FERMEE",
+          "D10": "FERMEE",
+          "D102": "FERMEE"
+        },
+        "nuit": {
+          "CV01": "OUVERTE",
+          "ROUTE DGATT": "OUVERTE",
+          "D46": "OUVERTE",
+          "D66": "OUVERTE",
+          "D71": "OUVERTE",
+          "D36": "OUVERTE",
+          "D10": "OUVERTE",
+          "D102": "OUVERTE"
+        }
+      }
+    },
+    {
+      "date": "2026-12-16",
+      "label": "mercredi 16 décembre 2026",
       "tranches": {
         "matin": {
           "CV01": "OUVERTE",
