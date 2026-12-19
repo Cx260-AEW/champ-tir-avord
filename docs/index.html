@@ -326,6 +326,8 @@
   .update-progress.success .update-progress-fill { background: var(--open); }
   .update-progress.error .update-progress-fill { background: var(--closed); }
   .update-reload-btn { margin-top: 0.5rem; padding: 0.4rem 0.9rem; border-radius: 6px; border: 1px solid var(--open); background: var(--open); color: #fff; font-family: inherit; font-size: 0.8rem; cursor: pointer; }
+  .update-error { margin: 0.5rem 1rem 0; padding: 0.6rem 0.8rem; border-radius: 8px; border: 1px solid var(--closed); background: var(--closed-soft); font-family: var(--font-mono); font-size: 0.8rem; color: var(--ink); line-height: 1.45; }
+  .update-error a { color: var(--ink); font-weight: 700; text-decoration: underline; margin-right: 0.8rem; }
 </style>
 </head>
 <body>
@@ -348,6 +350,14 @@
   <div class="update-controls">
     <button class="force-update-btn" id="force-update-btn">Forcer une mise à jour</button>
     <button class="view-toggle-btn" id="route-view-toggle">Itinéraires</button>
+  </div>
+</div>
+
+<div class="update-error" id="update-error" hidden>
+  <div id="update-error-text"></div>
+  <div style="margin-top:0.4rem;">
+    <a id="update-error-link" href="#" target="_blank" rel="noopener">Ouvrir le PDF officiel à jour</a>
+    <a id="update-error-copy" href="#" target="_blank" rel="noopener" hidden>Copie enregistrée</a>
   </div>
 </div>
 
@@ -394,7 +404,7 @@ const DAY_FMT = new Intl.DateTimeFormat('fr-FR', { weekday: 'short', day: 'numer
 // pour le déployer, puis coller son URL ci-dessous.
 const UPDATE_WORKER_URL = 'https://tight-bonus-3b9echamp-tir-update.polocoulbouee26.workers.dev/';
 
-let state = { geojson: null, status: null, dayIndex: 0, slot: 'matin' };
+let state = { geojson: null, status: null, error: null, dayIndex: 0, slot: 'matin' };
 let map, routeLayers = {}, zoneLayer;
 
 function guessDefaultSlot() {
@@ -419,9 +429,16 @@ async function init() {
   state.geojson = await geoRes.json();
   state.status = await statusRes.json();
   state.slot = guessDefaultSlot();
+  state.dayIndex = guessDefaultDay();
+
+  // Fichier présent uniquement quand la dernière mise à jour a échoué.
+  try {
+    const errRes = await fetch('data/update_error.json?t=' + Date.now(), { cache: 'no-store' });
+    if (errRes.ok) state.error = await errRes.json();
+  } catch (e) { /* pas de message d'échec */ }
 
   // Le bouton ouvre exactement le lien d'où les données ont été lues.
-  document.getElementById('pdf-link').href = state.status.source_pdf;
+  renderUpdateError();
 
   initMap();
   renderDayTabs();
@@ -430,6 +447,57 @@ async function init() {
   initRouteDrawer();
 
   document.getElementById('force-update-btn').addEventListener('click', forceUpdate);
+}
+
+function parisToday() {
+  return new Intl.DateTimeFormat('en-CA', { timeZone: 'Europe/Paris' }).format(new Date());
+}
+
+// Onglet affiché au chargement : le premier jour (ou période) pas encore terminé.
+function guessDefaultDay() {
+  const today = parisToday();
+  const days = state.status.days;
+  const idx = days.findIndex(d => (d.date_end || d.date) >= today);
+  return idx === -1 ? days.length - 1 : idx;
+}
+
+function shortDate(iso) {
+  return new Date(iso + 'T00:00:00').toLocaleDateString('fr-FR', { day: 'numeric', month: 'short' });
+}
+
+// Avertit quand la dernière mise à jour a échoué, et propose toujours un lien
+// vers le PDF officiel (lien frais trouvé malgré l'échec si possible).
+function renderUpdateError() {
+  const pdfLink = document.getElementById('pdf-link');
+  const box = document.getElementById('update-error');
+  const err = state.error;
+  const generated = new Date(state.status.generated_at);
+
+  if (!err || !err.failed_at || new Date(err.failed_at) <= generated) {
+    pdfLink.href = state.status.source_pdf;
+    box.hidden = true;
+    return;
+  }
+
+  const fmt = d => d.toLocaleDateString('fr-FR', { day: 'numeric', month: 'short' }) + ' - ' +
+    d.toLocaleTimeString('fr-FR', { hour: '2-digit', minute: '2-digit' });
+  const failed = new Date(err.failed_at);
+  const freshLink = err.pdf_url || state.status.source_pdf;
+
+  pdfLink.href = freshLink;
+  document.getElementById('update-error-text').textContent =
+    `⚠ La dernière mise à jour a échoué (${fmt(failed)}). ${err.reason || ''} ` +
+    `Les informations affichées datent du ${fmt(generated)} et peuvent ne plus être à jour : ` +
+    `vérifie le PDF officiel.`;
+  document.getElementById('update-error-link').href = freshLink;
+  const copy = document.getElementById('update-error-copy');
+  if (err.local_pdf) {
+    copy.href = err.local_pdf + '?v=' + encodeURIComponent(err.failed_at);
+    copy.hidden = false;
+  } else {
+    copy.hidden = true;
+  }
+  box.hidden = false;
 }
 
 function initRouteDrawer() {
@@ -525,7 +593,9 @@ function renderDayTabs() {
     const btn = document.createElement('button');
     btn.className = 'tab' + (i === state.dayIndex ? ' active' : '');
     const dt = new Date(d.date + 'T00:00:00');
-    btn.innerHTML = `<strong>${DAY_FMT.format(dt)}</strong>`;
+    btn.innerHTML = d.date_end
+      ? `<strong>${shortDate(d.date)} → ${shortDate(d.date_end)}</strong>`
+      : `<strong>${DAY_FMT.format(dt)}</strong>`;
     btn.onclick = () => { state.dayIndex = i; renderDayTabs(); renderAll(); };
     el.appendChild(btn);
   });
@@ -682,6 +752,13 @@ function analyseRun(jobs) {
   const jobByName = {};
   jobs.forEach(j => { jobByName[j.name] = j; });
   const isOk = st => st.status === 'completed' && (st.conclusion === 'success' || st.conclusion === 'skipped');
+
+  const upd = jobByName['update-status'];
+  const warned = upd && (upd.steps || []).some(st =>
+    /^Avertir en cas d/.test(st.name) && st.status === 'completed' && st.conclusion === 'success');
+  if (warned) {
+    return { state: 'error', stage: 1, message: UPDATE_STAGES[1].error };
+  }
 
   let current = 0;
   for (let i = 0; i < total; i++) {
