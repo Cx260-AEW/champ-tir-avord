@@ -19,8 +19,7 @@ import re
 import subprocess
 import sys
 import traceback
-from datetime import date, datetime, timedelta, timezone
-from zoneinfo import ZoneInfo
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from urllib.parse import urljoin
 
@@ -39,6 +38,7 @@ OUTPUT_PATH = Path(__file__).resolve().parent.parent / "docs" / "data" / "status
 # qui expire, donc le bouton du site pointe vers cette copie, qui ne peut pas expirer.
 PDF_COPY_PATH = OUTPUT_PATH.parent / "planning.pdf"
 PDF_COPY_URL = "data/planning.pdf"
+ERROR_PATH = OUTPUT_PATH.parent / "update_error.json"
 DEBUG_TEXT_PATH = Path("/tmp/debug_pdf_text.txt")
 
 ROUTE_LABELS = [
@@ -81,11 +81,7 @@ STATUS_RE_TEMPLATE = (
 RANGE_RE = re.compile(
     r"OUVERTES[\s\S]{0,300}?(\d{2}/\d{2}/\d{2})[\s\S]{0,150}?(\d{2}/\d{2}/\d{2})"
 )
-MAX_DAYS = 3        # nombre de jours affichés quand une période est développée
 MAX_RANGE_DAYS = 62  # garde-fou : une période plus longue est jugée suspecte
-JOURS_NOMS = ["lundi", "mardi", "mercredi", "jeudi", "vendredi", "samedi", "dimanche"]
-MOIS_NOMS = ["janvier", "février", "mars", "avril", "mai", "juin", "juillet",
-             "août", "septembre", "octobre", "novembre", "décembre"]
 
 HEADERS = {
     "User-Agent": (
@@ -401,7 +397,7 @@ def check_fresh(days: list) -> None:
     Mieux vaut laisser le site afficher son avertissement "données anciennes"
     que présenter de vieux statuts comme frais.
     """
-    latest = max(d["date"] for d in days)
+    latest = max(d.get("date_end", d["date"]) for d in days)
     today = datetime.now(timezone.utc).date()
     limit = (today - timedelta(days=1)).isoformat()
     if latest < limit:
@@ -427,15 +423,24 @@ def load_status():
         DEBUG_TEXT_PATH.unlink()
 
     attempts = []
+    unreadable = []   # (url, pdf_bytes) : vrais PDF téléchargés mais illisibles
 
     def attempt(label, url, prefetched=None):
         print(f"[tentative] {label} : {url}", file=sys.stderr)
+        pdf_bytes = None
         try:
             pdf_bytes = prefetched if prefetched is not None else download_pdf(url)
             text = extract_pdf_text(pdf_bytes)
             with DEBUG_TEXT_PATH.open("a", encoding="utf-8") as f:
                 f.write(f"### {label} — {url}\n{text}\n\n")
             days = parse_status_text(text)
+        except ScrapeError as exc:
+            attempts.append((label, url, exc))
+            if pdf_bytes:
+                unreadable.append((url, pdf_bytes))
+            print(f"[échec] {label} → {exc}", file=sys.stderr)
+            return None
+        try:
             check_fresh(days)
         except ScrapeError as exc:
             attempts.append((label, url, exc))
@@ -469,12 +474,16 @@ def load_status():
                 lines.append(f"    {key} : {exc.context[key]}")
         if "details" in exc.context:
             lines.append("    " + exc.context["details"].replace("\n", "\n    "))
-    raise ScrapeError(
+    error = ScrapeError(
         "Aucune des méthodes n'a donné un document valide et à jour. "
         "Le lien du PDF a probablement encore changé sur inforoute18.fr.",
         step="obtention du PDF (toutes les méthodes ont échoué)",
         details="\n".join(lines),
     )
+    # Un vrai PDF a pu être téléchargé sans être lisible : on le garde pour
+    # que le site puisse au moins proposer le lien et la copie à jour.
+    error.unreadable_pdf = unreadable[-1] if unreadable else None
+    raise error
 
 
 def french_date_to_iso(date_label: str) -> str:
@@ -505,7 +514,7 @@ def find_route_context(block: str, route_id: str, label: str, window: int = 120)
     return f"  → Trouvé une correspondance partielle près de : ...{snippet}..."
 
 
-def parse_status_text(text: str, today=None) -> list:
+def parse_status_text(text: str) -> list:
     headings = list(DATE_HEADING_RE.finditer(text))
     if not headings:
         raise ScrapeError(
@@ -569,14 +578,9 @@ def parse_status_text(text: str, today=None) -> list:
         )
 
     if periods:
-        days = expand_periods(days, periods, today)
+        days = build_period_days(days, periods)
 
     return days
-
-
-def iso_to_french_label(iso: str) -> str:
-    d = date.fromisoformat(iso)
-    return f"{JOURS_NOMS[d.weekday()]} {d.day} {MOIS_NOMS[d.month - 1]} {d.year}"
 
 
 def parse_open_period(block: str):
@@ -594,38 +598,52 @@ def parse_open_period(block: str):
     return start, end
 
 
-def expand_periods(days: list, periods: list, today=None) -> list:
+def build_period_days(days: list, periods: list) -> list:
     """
-    Développe les périodes d'ouverture en jours (tout OUVERT, 3 tranches).
-    Un jour publié explicitement dans le PDF l'emporte sur la période.
-    On garde ensuite les MAX_DAYS premiers jours à partir d'aujourd'hui,
-    pour que le site garde le même format (3 jours) qu'avec un PDF normal.
+    Une période d'ouverture reste UNE entrée (comme dans le PDF) : le site
+    affiche un onglet "21 déc → 3 janv" puis les jours détaillés.
     """
-    if today is None:
-        today = datetime.now(ZoneInfo("Europe/Paris")).date()
-    by_date = {d["date"]: d for d in days}
+    result = list(days)
     for start, end in periods:
-        cur = start
-        while cur <= end:
-            iso = cur.isoformat()
-            if iso not in by_date:
-                by_date[iso] = {
-                    "date": iso,
-                    "label": iso_to_french_label(iso),
-                    "tranches": {slot: {rid: "OUVERTE" for _, rid in ROUTE_LABELS}
-                                 for slot in ("matin", "apres_midi", "nuit")},
-                }
-            cur += timedelta(days=1)
-    kept = [by_date[k] for k in sorted(by_date) if k >= today.isoformat()][:MAX_DAYS]
-    if not kept:
-        latest = max(by_date) if by_date else "aucune"
-        raise ScrapeError(
-            "Le PDF ne contient aucun jour à partir d'aujourd'hui "
-            f"(dernière date publiée : {latest}).",
-            step="sélection des jours à afficher",
-            latest_date_in_pdf=latest,
-        )
-    return kept
+        result.append({
+            "date": start.isoformat(),
+            "date_end": end.isoformat(),
+            "periode": True,
+            "label": f"du {start.strftime('%d/%m/%y')} au {end.strftime('%d/%m/%y')}",
+            "tranches": {slot: {rid: "OUVERTE" for _, rid in ROUTE_LABELS}
+                         for slot in ("matin", "apres_midi", "nuit")},
+        })
+    result.sort(key=lambda d: d["date"])
+    return result
+
+
+def write_update_error(exc) -> None:
+    """
+    Laisse une trace publique de l'échec (lue par le site pour avertir les
+    visiteurs). Supprimée par main() dès qu'une mise à jour réussit.
+    """
+    details = exc.context.get("details", "") if exc is not None else ""
+    if exc is None:
+        reason = "Erreur inattendue pendant la lecture du PDF officiel."
+    elif "repérage des" in details or "repérage des" in str(exc.context.get("step", "")):
+        reason = "Le PDF officiel a changé de mise en page : il n'a pas pu être lu."
+    elif "Document périmé" in details or "périmé" in str(exc):
+        reason = "Le PDF récupéré est un ancien document."
+    else:
+        reason = "Le PDF officiel n'a pas pu être récupéré (le lien a peut-être changé sur inforoute18.fr)."
+    payload = {
+        "failed_at": datetime.now(timezone.utc).isoformat(timespec="seconds"),
+        "reason": reason,
+    }
+    fresh = getattr(exc, "unreadable_pdf", None)
+    if fresh:
+        url, pdf_bytes = fresh
+        PDF_COPY_PATH.parent.mkdir(parents=True, exist_ok=True)
+        PDF_COPY_PATH.write_bytes(pdf_bytes)
+        payload["pdf_url"] = url
+        payload["local_pdf"] = PDF_COPY_URL
+    ERROR_PATH.parent.mkdir(parents=True, exist_ok=True)
+    ERROR_PATH.write_text(json.dumps(payload, ensure_ascii=False, indent=2), encoding="utf-8")
 
 
 def main():
@@ -646,6 +664,7 @@ def main():
             "dernière donnée valide.",
             file=sys.stderr,
         )
+        write_update_error(exc)
         sys.exit(1)
     except Exception:
         log_block("DIAGNOSTIC — erreur inattendue (traceback complet)", [
@@ -655,6 +674,7 @@ def main():
             "\nERREUR inattendue — status.json n'a pas été modifié.",
             file=sys.stderr,
         )
+        write_update_error(None)
         sys.exit(1)
 
     output = {
@@ -674,6 +694,8 @@ def main():
     OUTPUT_PATH.write_text(
         json.dumps(output, ensure_ascii=False, indent=2), encoding="utf-8"
     )
+    if ERROR_PATH.exists():
+        ERROR_PATH.unlink()
     print(f"OK — {len(days)} jour(s) écrits dans {OUTPUT_PATH} ; copie du PDF : {PDF_COPY_PATH} ({len(pdf_bytes)} octets)")
 
 
