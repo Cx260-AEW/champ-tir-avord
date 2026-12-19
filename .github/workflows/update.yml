@@ -67,18 +67,30 @@ jobs:
           PDF_URL: ${{ vars.PDF_URL }}
 
       - name: Committer les nouvelles données (si changement)
-        if: steps.scrape.outcome == 'success'
+        # S'exécute aussi après un échec du scraping : on publie alors le
+        # message d'avertissement (update_error.json) lu par le site.
         run: |
           git config user.name "champ-tir-bot"
           git config user.email "actions@users.noreply.github.com"
-          git add docs/data/status.json docs/data/planning.pdf
+
+          # Filet de sécurité : le script a échoué avant d'écrire son
+          # message (erreur d'environnement, etc.) -> message générique.
+          if [ "${{ steps.scrape.outcome }}" = "failure" ] && [ ! -f docs/data/update_error.json ]; then
+            printf '{\n  "failed_at": "%s",\n  "reason": "La mise à jour automatique a rencontré une erreur."\n}\n' "$(date -u +%Y-%m-%dT%H:%M:%S+00:00)" > docs/data/update_error.json
+          fi
+
+          git add -A docs/data
 
           if git diff --cached --quiet; then
             echo "Aucun changement à committer."
             exit 0
           fi
 
-          git commit -m "Mise à jour automatique des statuts $(date -u +%Y-%m-%d)"
+          if [ "${{ steps.scrape.outcome }}" = "failure" ]; then
+            git commit -m "Échec de la mise à jour automatique $(date -u +%Y-%m-%d)"
+          else
+            git commit -m "Mise à jour automatique des statuts $(date -u +%Y-%m-%d)"
+          fi
 
           # En cas de push concurrent (ex. une modification manuelle poussée
           # au même moment), on rebase sur le dernier état distant et on
