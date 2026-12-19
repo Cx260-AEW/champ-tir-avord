@@ -19,7 +19,8 @@ import re
 import subprocess
 import sys
 import traceback
-from datetime import datetime, timedelta, timezone
+from datetime import date, datetime, timedelta, timezone
+from zoneinfo import ZoneInfo
 from pathlib import Path
 from urllib.parse import urljoin
 
@@ -72,6 +73,19 @@ STATUS_RE_TEMPLATE = (
 # caractères de texte parasite entre le libellé et le premier statut, sans
 # quoi une correspondance immédiate est de toute façon prioritaire (match
 # non-gourmand).
+
+# Période d'ouverture globale (ex. vacances) : une seule case verte fusionnée
+# "OUVERTES DU 21/12/26 AU 03/01/27" remplace les statuts par tranche horaire.
+# pdfplumber entrelace ce texte avec les libellés d'itinéraires, d'où la
+# tolérance ci-dessous : le mot OUVERTES, puis deux dates jj/mm/aa.
+RANGE_RE = re.compile(
+    r"OUVERTES[\s\S]{0,300}?(\d{2}/\d{2}/\d{2})[\s\S]{0,150}?(\d{2}/\d{2}/\d{2})"
+)
+MAX_DAYS = 3        # nombre de jours affichés quand une période est développée
+MAX_RANGE_DAYS = 62  # garde-fou : une période plus longue est jugée suspecte
+JOURS_NOMS = ["lundi", "mardi", "mercredi", "jeudi", "vendredi", "samedi", "dimanche"]
+MOIS_NOMS = ["janvier", "février", "mars", "avril", "mai", "juin", "juillet",
+             "août", "septembre", "octobre", "novembre", "décembre"]
 
 HEADERS = {
     "User-Agent": (
@@ -491,7 +505,7 @@ def find_route_context(block: str, route_id: str, label: str, window: int = 120)
     return f"  → Trouvé une correspondance partielle près de : ...{snippet}..."
 
 
-def parse_status_text(text: str) -> list:
+def parse_status_text(text: str, today=None) -> list:
     headings = list(DATE_HEADING_RE.finditer(text))
     if not headings:
         raise ScrapeError(
@@ -504,6 +518,7 @@ def parse_status_text(text: str) -> list:
         )
 
     days = []
+    periods = []
     all_missing_by_day = {}
 
     for i, h in enumerate(headings):
@@ -524,6 +539,11 @@ def parse_status_text(text: str) -> list:
             tranches["apres_midi"][route_id] = apres_midi
             tranches["nuit"][route_id] = nuit
 
+        if missing and len(missing) == len(ROUTE_LABELS):
+            period = parse_open_period(block)
+            if period:
+                periods.append(period)
+                continue
         if missing:
             all_missing_by_day[h.group(1)] = (missing, block)
         else:
@@ -548,7 +568,64 @@ def parse_status_text(text: str) -> list:
             details="\n".join(diag_lines),
         )
 
+    if periods:
+        days = expand_periods(days, periods, today)
+
     return days
+
+
+def iso_to_french_label(iso: str) -> str:
+    d = date.fromisoformat(iso)
+    return f"{JOURS_NOMS[d.weekday()]} {d.day} {MOIS_NOMS[d.month - 1]} {d.year}"
+
+
+def parse_open_period(block: str):
+    """Renvoie (date_debut, date_fin) si le bloc est une période 'OUVERTES DU … AU …'."""
+    m = RANGE_RE.search(block)
+    if not m:
+        return None
+    try:
+        start = datetime.strptime(m.group(1), "%d/%m/%y").date()
+        end = datetime.strptime(m.group(2), "%d/%m/%y").date()
+    except ValueError:
+        return None
+    if end < start or (end - start).days > MAX_RANGE_DAYS:
+        return None
+    return start, end
+
+
+def expand_periods(days: list, periods: list, today=None) -> list:
+    """
+    Développe les périodes d'ouverture en jours (tout OUVERT, 3 tranches).
+    Un jour publié explicitement dans le PDF l'emporte sur la période.
+    On garde ensuite les MAX_DAYS premiers jours à partir d'aujourd'hui,
+    pour que le site garde le même format (3 jours) qu'avec un PDF normal.
+    """
+    if today is None:
+        today = datetime.now(ZoneInfo("Europe/Paris")).date()
+    by_date = {d["date"]: d for d in days}
+    for start, end in periods:
+        cur = start
+        while cur <= end:
+            iso = cur.isoformat()
+            if iso not in by_date:
+                by_date[iso] = {
+                    "date": iso,
+                    "label": iso_to_french_label(iso),
+                    "tranches": {slot: {rid: "OUVERTE" for _, rid in ROUTE_LABELS}
+                                 for slot in ("matin", "apres_midi", "nuit")},
+                }
+            cur += timedelta(days=1)
+    kept = [by_date[k] for k in sorted(by_date) if k >= today.isoformat()][:MAX_DAYS]
+    if not kept:
+        latest = max(by_date) if by_date else "aucune"
+        raise ScrapeError(
+            "Le PDF ne contient aucun jour à partir d'aujourd'hui "
+            f"(dernière date publiée : {latest}).",
+            step="sélection des jours à afficher",
+            latest_date_in_pdf=latest,
+        )
+    return kept
 
 
 def main():
